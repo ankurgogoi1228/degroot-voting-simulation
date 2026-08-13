@@ -31,7 +31,6 @@ with st.sidebar:
     
     st.divider()
     
-    # --- NEW: User explicitly chooses the network type ---
     network_preference = st.radio(
         "Network Topology Preference:",
         ["Any", "Fully Connected (All nodes)", "Fragmented (Must have isolated nodes)"]
@@ -49,23 +48,21 @@ if st.session_state['trigger_search']:
         candidates = vs.parse_candidates(m)
         found_result = None
         
-        # Increased to 100 attempts to make finding specific topology constraints easier
         for profile_attempt in range(100):
             X0, margin = vs.generate_close_profile(n, m, candidates)
             for epsilon in [0.0, 0.05, 0.1]:
                 result = vs.try_winner_flip(X0, candidates, n, m, epsilon)
                 if result:
-                    # Enforce the user's Network Topology Preference
                     G_temp = nx.Graph()
                     G_temp.add_nodes_from(range(n))
                     G_temp.add_edges_from(result['edges'])
                     has_isolated = any(deg == 0 for _, deg in G_temp.degree())
                     
                     if network_preference == "Fully Connected (All nodes)" and has_isolated:
-                        continue # Skip this one and keep searching
+                        continue 
                         
                     if network_preference == "Fragmented (Must have isolated nodes)" and not has_isolated:
-                        continue # Skip this one and keep searching
+                        continue 
                     
                     found_result = result
                     break
@@ -98,7 +95,6 @@ if 'result' in st.session_state:
     G = st.session_state['G']
     flip_iteration = result['flip_iteration']
     
-    # Explicitly check for isolated nodes to update the success message
     has_isolated = any(deg == 0 for _, deg in G.degree())
     if not has_isolated:
         network_msg = "Connected by all nodes"
@@ -221,7 +217,7 @@ if 'result' in st.session_state:
     with tab1:
         st.markdown("The **DeGroot Trust Matrix ($W$)**. Notice how isolated nodes have a 1.0 on their diagonal!")
         df_W = pd.DataFrame(result['W'], columns=[f"To V{i+1}" for i in range(n)], index=[f"From V{i+1}" for i in range(n)])
-        st.dataframe(df_W.style.background_gradient(cmap='Blues', axis=None).format("{:.3f}"), use_container_width=True)
+        st.dataframe(df_W.style.format("{:.3f}"), use_container_width=True)
         
     with tab2:
         df_game = pd.DataFrame({
