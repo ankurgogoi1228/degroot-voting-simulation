@@ -224,8 +224,8 @@ if 'result' in st.session_state:
                 data=[
                     go.Scatter(
                         x=node_x, y=node_y, mode='markers+text',
-                        text=[f"V{i+1}" for i in range(n)],
-                        textfont=dict(color='white', size=14, weight='bold'),
+                        text=[f"<b>V{i+1}</b>" for i in range(n)],
+                        textfont=dict(color='white', size=14), # FIXED: Removed weight='bold'
                         textposition="middle center",
                         hovertext=node_text, hoverinfo="text",
                         marker=dict(size=45, color=node_colors, line=dict(width=3, color='#333')),
@@ -253,8 +253,8 @@ if 'result' in st.session_state:
             if t == 0:
                 fig.add_trace(go.Scatter(
                     x=node_x, y=node_y, mode='markers+text',
-                    text=[f"V{i+1}" for i in range(n)],
-                    textfont=dict(color='white', size=14, weight='bold'),
+                    text=[f"<b>V{i+1}</b>" for i in range(n)], 
+                    textfont=dict(color='white', size=14), # FIXED: Removed weight='bold'
                     textposition="middle center",
                     hovertext=node_text, hoverinfo="text",
                     marker=dict(size=45, color=node_colors, line=dict(width=3, color='#333')),
