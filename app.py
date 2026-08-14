@@ -1,11 +1,11 @@
 import streamlit as st
 import networkx as nx
 import plotly.graph_objects as go
+from plotly.subplots import make_subplots
 import voting_simulation as vs
 import plotly.express as px
 import pandas as pd
 
-# Helper function to convert numerical scores to "a > b > c" format
 def get_ordinal_rankings(X, candidates):
     rankings = []
     for row in X:
@@ -14,16 +14,18 @@ def get_ordinal_rankings(X, candidates):
         rankings.append(ranking_str)
     return rankings
 
-st.set_page_config(page_title="DeGroot-PSR Voting Matrix", layout="wide")
+def get_aggregate_ranking(scores, candidates):
+    """Calculates the overall aggregate ranking string (e.g., a > b > c)"""
+    ranked = sorted(zip(candidates, scores), key=lambda x: x[1], reverse=True)
+    return " > ".join([c for c, s in ranked])
 
-st.title("DeGroot Voter Communication Simulation")
-st.markdown("Observe how decentralized communication alters the numerical belief matrix and flips the Borda count winner over continuous iterations.")
+st.set_page_config(page_title="Directed DeGroot-PSR Voting", layout="wide")
+st.title("Directed DeGroot-PSR Endogenous Attention Simulation")
+st.markdown("Observe how **directed** decentralized communication alters opinions based on preference alignment, and flips the election winner over continuous iterations.")
 
-# Setup a trigger in session state so we can search from multiple buttons
 if 'trigger_search' not in st.session_state:
     st.session_state['trigger_search'] = False
 
-# Sidebar for controls
 with st.sidebar:
     st.header("Simulation Parameters")
     n = st.number_input("Number of Voters (n)", min_value=3, max_value=12, value=5)
@@ -31,60 +33,63 @@ with st.sidebar:
     
     st.divider()
     
+    psr_rule = st.selectbox(
+        "Positional Scoring Rule:",
+        ["Borda Count", "Plurality", "Anti plurality", "Dowdall", "Custom"]
+    )
+    
+    custom_weights = None
+    if psr_rule == "Custom":
+        custom_str = st.text_input("Enter custom weights (comma separated, descending)", "10, 5, 1")
+        try:
+            custom_weights = [float(x.strip()) for x in custom_str.split(",")]
+            if len(custom_weights) != m:
+                st.warning(f"Please enter exactly {m} weights.")
+        except:
+            st.error("Invalid custom weights format.")
+            
+    p_weights = vs.get_psr_weights(m, psr_rule, custom_weights)
+    st.caption(f"**Normalized Weight Vector:** {[round(x, 3) for x in p_weights]}")
+    
+    st.divider()
     network_preference = st.radio(
-        "Network Topology Preference:",
+        "Directed Network Topology:",
         ["Any", "Fully Connected (All nodes)", "Fragmented (Must have isolated nodes)"]
     )
     
-    st.write("")
     if st.button("Search for Winner Flip", type="primary"):
         st.session_state['trigger_search'] = True
 
-# Execute Search Logic
 if st.session_state['trigger_search']:
     st.session_state['trigger_search'] = False
     
-    with st.spinner("Simulating profiles and matching your topology choice. This might take a moment..."):
+    with st.spinner("Simulating profiles and computing Shapley reachability games. This might take a moment..."):
         candidates = vs.parse_candidates(m)
         found_result = None
         
-        for profile_attempt in range(100):
-            X0, margin = vs.generate_close_profile(n, m, candidates)
-            for epsilon in [0.0, 0.05, 0.1]:
-                result = vs.try_winner_flip(X0, candidates, n, m, epsilon)
-                if result:
-                    G_temp = nx.Graph()
-                    G_temp.add_nodes_from(range(n))
-                    G_temp.add_edges_from(result['edges'])
-                    has_isolated = any(deg == 0 for _, deg in G_temp.degree())
-                    
-                    if network_preference == "Fully Connected (All nodes)" and has_isolated:
-                        continue 
-                        
-                    if network_preference == "Fragmented (Must have isolated nodes)" and not has_isolated:
-                        continue 
-                    
-                    found_result = result
-                    break
-            if found_result:
+        for profile_attempt in range(50):
+            X0, margin = vs.generate_close_profile_directed(n, m, candidates, p_weights)
+            result = vs.try_winner_flip_directed(X0, candidates, n, m, p_weights, network_preference)
+            if result:
+                found_result = result
                 break
                 
         if found_result:
             st.session_state['result'] = found_result
             st.session_state['n'] = n
             st.session_state['candidates'] = candidates
+            st.session_state['p_weights'] = p_weights
             
-            G = nx.Graph()
+            G = nx.DiGraph()
             G.add_nodes_from(range(n))
             G.add_edges_from(found_result['edges'])
             st.session_state['pos'] = nx.spring_layout(G, seed=42)
             st.session_state['G'] = G
         else:
-            st.warning(f"Could not find a winner flip matching the '{network_preference}' constraint in this batch. Try clicking Search again!")
+            st.warning("Could not find a winner flip matching the constraints. Try clicking Search again!")
             if 'result' in st.session_state:
                 del st.session_state['result']
 
-# Render Visualization
 if 'result' in st.session_state:
     st.divider()
     result = st.session_state['result']
@@ -93,140 +98,243 @@ if 'result' in st.session_state:
     X_hist = result['X_history']
     pos = st.session_state['pos']
     G = st.session_state['G']
+    T = result['T']
     flip_iteration = result['flip_iteration']
+    total_iterations = result['iterations']
     
-    has_isolated = any(deg == 0 for _, deg in G.degree())
-    if not has_isolated:
-        network_msg = "Connected by all nodes"
-    else:
-        network_msg = "Connected but there is also isolated node"
-    
-    st.success(f"**Network flip found!** ({network_msg})")
-    
-    if st.button("🔄 Generate Another Profile Option & Network Scenario", use_container_width=True):
+    # Calculate initial and final aggregate rankings
+    init_ranking = get_aggregate_ranking(result['init_scores'], candidates)
+    fin_ranking = get_aggregate_ranking(result['fin_scores'], candidates)
+
+    # --- SECTION 1: Summary Dashboard ---
+    col_a, col_b, col_c, col_d = st.columns(4)
+    col_a.metric("🔄 Total Iterations", total_iterations, delta="Convergence Reached", delta_color="normal")
+    col_b.metric("⚡ Flip Iteration", f"t = {flip_iteration}", delta=f"Winner changes at step {flip_iteration}", delta_color="inverse")
+    col_c.metric(f"🏁 Initial State (t=0)", result['init_winner'], delta=f"Ranking: {init_ranking}", delta_color="off")
+    col_d.metric(f"🏆 Final State (t={total_iterations})", result['fin_winner'], delta=f"Ranking: {fin_ranking}", delta_color="off")
+
+    st.write("")
+    if st.button("Generate Another Scenario", use_container_width=True):
         st.session_state['trigger_search'] = True
         st.rerun()
-        
-    st.write("")
+    st.divider()
 
     colors = px.colors.qualitative.Plotly
     cand_colors = {cand: colors[i % len(colors)] for i, cand in enumerate(candidates)}
     
-    col1, col2 = st.columns([1.2, 2.5])
+    # --- SECTION 2: Detailed Visualizations ---
+    col1, col2 = st.columns([1.1, 2.9])
     
     with col1:
-        st.subheader("Information Flow Timeline")
+        st.subheader("Score Trajectory")
+        st.info("Mathematical crossover of aggregate scores.")
         
-        st.info(f"⏳ Communication takes time to propagate. The winner definitively flips to **{result['fin_winner']}** at exactly **Iteration {flip_iteration}**.")
-        
-        iteration = st.slider("Select Iteration (t)", 0, result['iterations'], value=flip_iteration)
-        
-        init_X = X_hist[0]
-        init_scores = vs.aggregate_scores(init_X, n, len(candidates))
-        init_winner = result['init_winner']
-        
-        current_X = X_hist[iteration]
-        current_scores = vs.aggregate_scores(current_X, n, len(candidates))
-        current_winner, _ = vs.compute_winner(current_scores, candidates)
-        
-        st.markdown("### Election Status")
-        st.write(f"🏆 **Initial Winner (t=0):** {init_winner}")
-        st.write(f"🏆 **Winner at (t={iteration}):** {current_winner}")
-        
-        st.markdown("### Aggregate Borda Scores")
-        df_scores = pd.DataFrame({
-            "Candidate": candidates,
-            "Initial Score (t=0)": [f"{s:.4f}" for s in init_scores],
-            f"Score at (t={iteration})": [f"{s:.4f}" for s in current_scores]
-        })
-        st.dataframe(df_scores, hide_index=True, use_container_width=True)
-
-        st.markdown(f"### Voter Preference Profile (t={iteration})")
-        current_rankings = get_ordinal_rankings(current_X, candidates)
-        
-        df_profile = pd.DataFrame(current_X, columns=candidates)
-        df_profile.insert(0, "Ranking", current_rankings)
-        df_profile.index = [f"Voter {i+1}" for i in range(n)]
-        
-        st.dataframe(
-            df_profile.style.highlight_max(axis=1, subset=candidates, color='rgba(0, 200, 0, 0.2)'),
-            use_container_width=True
-        )
+        df_lines = []
+        for t_idx, X_state in enumerate(X_hist):
+            scores = vs.aggregate_scores(X_state, n, len(candidates))
+            for c_idx, cand in enumerate(candidates):
+                df_lines.append({"Iteration": t_idx, "Candidate": cand, "Score": scores[c_idx]})
+                
+        df_line_chart = pd.DataFrame(df_lines)
+        fig_line = px.line(df_line_chart, x="Iteration", y="Score", color="Candidate", 
+                           color_discrete_map=cand_colors, markers=True)
+        fig_line.add_vline(x=flip_iteration, line_dash="dash", line_color="red", 
+                           annotation_text=f"Flip (t={flip_iteration})", annotation_position="top left")
+        fig_line.update_layout(height=450, legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1))
+        st.plotly_chart(fig_line, use_container_width=True)
 
     with col2:
-        st.info("🎨 **Color Guide:** A voter's node color represents their **current #1 preferred candidate**. \n\n🔗 **Network Guide:** Connected voters share information and are joined by a solid **undirected line**. Isolated voters have no lines and cannot communicate with anyone.")
-
-        legend_html = "<div style='display: flex; flex-wrap: wrap; gap: 15px; margin-bottom: 15px; justify-content: center;'>"
-        for cand, color in cand_colors.items():
-            legend_html += f"<div style='display: flex; align-items: center;'><div style='width: 15px; height: 15px; background-color: {color}; border-radius: 50%; margin-right: 8px;'></div><b>Candidate {cand}</b></div>"
-        legend_html += "</div>"
-        st.markdown(legend_html, unsafe_allow_html=True)
-
-        edge_x, edge_y = [], []
-        for edge in G.edges():
-            x0, y0 = pos[edge[0]]
-            x1, y1 = pos[edge[1]]
-            edge_x.extend([x0, x1, None])
-            edge_y.extend([y0, y1, None])
-            
-        edges_trace = go.Scatter(
-            x=edge_x, y=edge_y,
-            line=dict(width=3, color='#555'), 
-            hoverinfo='none', mode='lines'
+        st.subheader("Interactive Graph & Matrix Sync")
+        
+        fig = make_subplots(
+            rows=1, cols=2,
+            column_widths=[0.55, 0.45],
+            specs=[[{"type": "xy"}, {"type": "table"}]],
+            horizontal_spacing=0.02
         )
         
-        node_x, node_y, node_colors, node_text = [], [], [], []
-        
-        for i in range(n):
-            node_x.append(pos[i][0])
-            node_y.append(pos[i][1])
+        for cand in candidates:
+            fig.add_trace(go.Scatter(
+                x=[None], y=[None], mode='markers',
+                marker=dict(size=15, color=cand_colors[cand]),
+                name=f"Prefers {cand}", showlegend=True
+            ), row=1, col=1)
             
-            voter_beliefs = current_X[i]
-            preferred_idx = voter_beliefs.index(max(voter_beliefs))
-            preferred_cand = candidates[preferred_idx]
+        def get_table_colors(t):
+            fill_colors = [['#f0f2f6'] * n] 
+            font_colors = [['#000000'] * n] 
+            for j, cand in enumerate(candidates):
+                col_fill, col_font = [], []
+                for i in range(n):
+                    voter_beliefs = X_hist[t][i]
+                    if j == voter_beliefs.index(max(voter_beliefs)):
+                        col_fill.append(cand_colors[cand])
+                        col_font.append('white') 
+                    else:
+                        col_fill.append('white')
+                        col_font.append('black') 
+                fill_colors.append(col_fill)
+                font_colors.append(col_font)
+            return fill_colors, font_colors
+
+        frames = []
+        for t in range(len(X_hist)):
+            node_x, node_y, node_colors, node_text = [], [], [], []
             
-            node_colors.append(cand_colors[preferred_cand])
+            # Nodes
+            for i in range(n):
+                node_x.append(pos[i][0])
+                node_y.append(pos[i][1])
+                voter_beliefs = X_hist[t][i]
+                pref_cand = candidates[voter_beliefs.index(max(voter_beliefs))]
+                node_colors.append(cand_colors[pref_cand])
+                node_text.append(f"<b>Voter {i+1}</b><br>Prefers: {pref_cand}")
+                
+            # Arrows
+            frame_annotations = []
+            for u, v in G.edges():
+                frame_annotations.append(dict(
+                    ax=pos[v][0], ay=pos[v][1], 
+                    x=pos[u][0], y=pos[u][1],   
+                    axref='x1', ayref='y1', xref='x1', yref='y1', 
+                    showarrow=True, arrowhead=2, arrowsize=1.5, arrowwidth=2.0,
+                    arrowcolor='white', standoff=25, startstandoff=25, opacity=0.95
+                ))
+
+            # Dynamic Status Badge
+            t_scores = vs.aggregate_scores(X_hist[t], n, len(candidates))
+            t_winner, _ = vs.compute_winner(t_scores, candidates)
+            t_ranking = get_aggregate_ranking(t_scores, candidates)
             
-            is_isolated = "Yes" if G.degree[i] == 0 else "No"
-            node_text.append(f"Voter {i+1}<br>Prefers: {preferred_cand}<br>Isolated: {is_isolated}")
+            frame_annotations.append(dict(
+                text=f"📊 <b>Iteration:</b> {t} &nbsp;&nbsp;|&nbsp;&nbsp; <b>Winner:</b> {t_winner} &nbsp;&nbsp;|&nbsp;&nbsp; <b>Ranking:</b> {t_ranking}",
+                x=0.5, y=1.12, xref="paper", yref="paper",
+                showarrow=False, font=dict(size=14, color="white"),
+                bgcolor="#1E1E1E", bordercolor="gray", borderwidth=1, borderpad=6
+            ))
+
+            # Matrix Table
+            table_values = [[f"V{i+1}" for i in range(n)]]
+            for j, cand in enumerate(candidates):
+                table_values.append([f"{X_hist[t][i][j]:.4f}" for i in range(n)])
+                
+            fill_colors, font_colors = get_table_colors(t)
+
+            frame = go.Frame(
+                data=[
+                    go.Scatter(
+                        x=node_x, y=node_y, mode='markers+text',
+                        text=[f"V{i+1}" for i in range(n)],
+                        textfont=dict(color='white', size=14, weight='bold'),
+                        textposition="middle center",
+                        hovertext=node_text, hoverinfo="text",
+                        marker=dict(size=45, color=node_colors, line=dict(width=3, color='#333')),
+                        showlegend=False
+                    ),
+                    go.Table(
+                        header=dict(
+                            values=["<b>Voter</b>"] + [f"<b>{c}</b>" for c in candidates],
+                            fill_color='#262730', font=dict(color='white', size=14), align='center'
+                        ),
+                        cells=dict(
+                            values=table_values, fill_color=fill_colors,
+                            font=dict(color=font_colors, size=13),
+                            align='center', height=30
+                        )
+                    )
+                ],
+                traces=[0, len(candidates) + 1], 
+                layout=go.Layout(annotations=frame_annotations),
+                name=f"t{t}"
+            )
+            frames.append(frame)
             
-        node_trace = go.Scatter(
-            x=node_x, y=node_y, mode='markers+text',
-            text=[f"Voter {i+1}" for i in range(n)],
-            textposition="top center",
-            hovertext=node_text,
-            hoverinfo="text",
-            marker=dict(size=45, color=node_colors, line=dict(width=3, color='black'))
+            # Draw Base Frame (t=0)
+            if t == 0:
+                fig.add_trace(go.Scatter(
+                    x=node_x, y=node_y, mode='markers+text',
+                    text=[f"V{i+1}" for i in range(n)],
+                    textfont=dict(color='white', size=14, weight='bold'),
+                    textposition="middle center",
+                    hovertext=node_text, hoverinfo="text",
+                    marker=dict(size=45, color=node_colors, line=dict(width=3, color='#333')),
+                    showlegend=False
+                ), row=1, col=1)
+                
+                fig.add_trace(go.Table(
+                    header=dict(
+                        values=["<b>Voter</b>"] + [f"<b>{c}</b>" for c in candidates],
+                        fill_color='#262730', font=dict(color='white', size=14), align='center'
+                    ),
+                    cells=dict(
+                        values=table_values, fill_color=fill_colors,
+                        font=dict(color=font_colors, size=13),
+                        align='center', height=30
+                    )
+                ), row=1, col=2)
+                
+                fig.update_layout(annotations=frame_annotations)
+
+        fig.frames = frames
+
+        fig.update_layout(
+            updatemenus=[dict(
+                type="buttons", showactive=False, direction="left",
+                x=0.0, xanchor="left", y=1.2, yanchor="top",
+                buttons=[
+                    dict(
+                        label="▶ Play Synced Animation", method="animate",
+                        args=[None, dict(frame=dict(duration=1200, redraw=True), 
+                                         transition=dict(duration=600, easing="quadratic-in-out"),
+                                         fromcurrent=False, mode="immediate")]
+                    ),
+                    dict(
+                        label="⏸ Pause", method="animate",
+                        args=[[None], dict(frame=dict(duration=0, redraw=False), mode="immediate", transition=dict(duration=0))]
+                    )
+                ]
+            )],
+            sliders=[dict(
+                steps=[dict(method='animate', 
+                            args=[[f"t{t}"], dict(mode='immediate', frame=dict(duration=0, redraw=True), transition=dict(duration=0))], 
+                            label=f"t={t}") for t in range(len(X_hist))],
+                active=0, transition=dict(duration=0), 
+                x=0.0, xanchor="left", y=-0.05, yanchor="top"
+            )],
+            xaxis=dict(showgrid=False, zeroline=False, showticklabels=False),
+            yaxis=dict(showgrid=False, zeroline=False, showticklabels=False),
+            height=600, 
+            legend=dict(title="Preferences", orientation="h", yanchor="bottom", y=1.05, xanchor="right", x=1.0),
+            margin=dict(l=0, r=0, t=80, b=0)
         )
-        
-        fig = go.Figure(data=[edges_trace, node_trace],
-                     layout=go.Layout(
-                        title=dict(text=f"Network State at t={iteration}", font=dict(size=18)),
-                        showlegend=False, hovermode='closest',
-                        margin=dict(b=20,l=5,r=5,t=50),
-                        xaxis=dict(showgrid=False, zeroline=False, showticklabels=False),
-                        yaxis=dict(showgrid=False, zeroline=False, showticklabels=False),
-                        height=600
-                     ))
         st.plotly_chart(fig, use_container_width=True)
 
+    # --- SECTION 3: Detailed Voter Preference Profiles ---
     st.markdown("---")
-    st.subheader("Communication Network Deep Dive")
-    tab1, tab2, tab3 = st.tabs(["Endogenous Trust Matrix (W)", "Game-Theoretic Values", "Export Data"])
+    st.subheader("📋 Detailed Voter Preference Profiles")
+    st.write("Compare each voter's initial ordinal ranking with their ranking at a specific iteration.")
     
+    # Streamlit Slider for inspecting profiles independently of the animation above
+    inspect_t = st.slider("Select Iteration (t) for Profile Inspection:", 0, total_iterations, value=flip_iteration, key="profile_inspection")
+    
+    init_rankings = get_ordinal_rankings(X_hist[0], candidates)
+    curr_rankings = get_ordinal_rankings(X_hist[inspect_t], candidates)
+    
+    df_profiles = pd.DataFrame({
+        "Voter Node": [f"Voter {i+1}" for i in range(n)],
+        "Initial Preference (t=0)": init_rankings,
+        f"Preference at (t={inspect_t})": curr_rankings
+    })
+    
+    st.dataframe(df_profiles, hide_index=True, use_container_width=True)
+
+    # --- SECTION 4: Raw Mathematical Matrices ---
+    st.markdown("---")
+    st.subheader("Raw Underlying Matrices")
+    tab1, tab2 = st.tabs(["Trust Matrix (T)", "Preference Alignment Matrix (S)"])
     with tab1:
-        st.markdown("The **DeGroot Trust Matrix ($W$)**. Notice how isolated nodes have a 1.0 on their diagonal!")
-        df_W = pd.DataFrame(result['W'], columns=[f"To V{i+1}" for i in range(n)], index=[f"From V{i+1}" for i in range(n)])
-        st.dataframe(df_W.style.format("{:.3f}"), use_container_width=True)
-        
+        df_T = pd.DataFrame(result['T'], columns=[f"To V{i+1}" for i in range(n)], index=[f"From V{i+1}" for i in range(n)])
+        st.dataframe(df_T.style.format("{:.4f}"), use_container_width=True)
     with tab2:
-        df_game = pd.DataFrame({
-            "Voter Node": [f"Voter {i+1}" for i in range(n)],
-            "Myerson Value (Y_i)": result['Y'],
-            "Structural Capacity (D_i)": result['D']
-        })
-        st.dataframe(df_game.style.format({"Myerson Value (Y_i)": "{:.4f}", "Structural Capacity (D_i)": "{:.4f}"}), hide_index=True)
-        
-    with tab3:
-        csv_w = df_W.to_csv().encode('utf-8')
-        st.download_button("Download Trust Matrix (W) as CSV", csv_w, 'degroot_trust_matrix_W.csv', 'text/csv')
+        df_s = pd.DataFrame(result['s'], columns=[f"V{i+1}" for i in range(n)], index=[f"V{i+1}" for i in range(n)])
+        st.dataframe(df_s.style.format("{:.4f}"), use_container_width=True)
