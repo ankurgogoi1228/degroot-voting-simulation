@@ -201,7 +201,7 @@ if 'result' in st.session_state:
                     arrowcolor='white', standoff=25, startstandoff=25, opacity=0.95
                 ))
 
-            # Dynamic Status Badge
+            # Dynamic Status Badge (Winner & Ranking at this specific 't')
             t_scores = vs.aggregate_scores(X_hist[t], n, len(candidates))
             t_winner, _ = vs.compute_winner(t_scores, candidates)
             t_ranking = get_aggregate_ranking(t_scores, candidates)
